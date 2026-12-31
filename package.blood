@@ -1,8 +1,0 @@
-/// Third person shooter: the whole simulation runs in Blood, compiled to WebAssembly.
-Package {
-    name: "shooter"
-    version: "0.1.0"
-    entry: "shooter.root"
-    deps: [Dep { name: "math", source: .Blood }]
-    ffi: Ffi { symbols: ["g_*"] }
-}
