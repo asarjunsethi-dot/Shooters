@@ -1,0 +1,287 @@
+namespace shooter
+
+priv fn playing() -> Game {
+    let g = Game.new(7)
+    g.reset(PLAY)
+    move g
+}
+
+priv fn run(mut g: Game, i: Input, seconds: f32) {
+    for _k in 0..(seconds * 60.0).to_u64() { g.step(i) }
+}
+
+priv fn bare() -> Game {
+    let g = playing()
+    g.rest = 10000.0
+    g.barrels.clear()
+    move g
+}
+
+test "a ray stops at a box and misses beside it" {
+    let s = Solid { lo: v3(-1.0, 0.0, -6.0), hi: v3(1.0, 2.0, -4.0) }
+    assert std.f32.abs(ray_solid(v3(0.0, 1.0, 0.0), v3(0.0, 0.0, -1.0), s) - 4.0) < 0.001
+    assert ray_solid(v3(3.0, 1.0, 0.0), v3(0.0, 0.0, -1.0), s) == FAR
+    assert ray_solid(v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), s) == FAR
+}
+
+test "every gate is open and can walk to the start" {
+    let g = playing()
+    g.world.flow(g.p.pos, mut g.dist, mut g.queue)
+    for s in SPAWNS {
+        let c = cell_of(v3(s.0, 0.0, s.1))
+        assert !g.world.blocked[c]
+        assert g.dist[c] < UNREACHED
+    }
+}
+
+test "every open cell is reachable, so no enemy can be stranded" {
+    let g = playing()
+    g.world.flow(g.p.pos, mut g.dist, mut g.queue)
+    let stranded: u64 = 0
+    for i in 0..GRID * GRID {
+        if !g.world.blocked[i] && g.dist[i] == UNREACHED { stranded += 1 }
+    }
+    assert stranded == 0
+}
+
+test "barrels and the start are not inside a wall" {
+    let g = playing()
+    assert g.world.push_out(g.p.pos, PLAYER_R, 0.0).distance(g.p.pos) < 0.001
+    for b in g.barrels { assert g.world.push_out(b.pos, 0.34, 0.0).distance(b.pos) < 0.001 }
+}
+
+test "the player can never leave the dock or enter a box" (seed: u64) {
+    let g = bare()
+    g.rng = (seed & 0xffff_ffff).to_u32() | 1
+    for _k in 0..240 {
+        let i = Input { dt: 0.05, move_x: g.jitter(), move_y: 1.0, turn: g.jitter() * 0.8, jump: g.rand() < 0.3, reload: g.rand() < 0.1, focus: g.rand() < 0.5 }
+        g.step(i)
+        assert std.f32.abs(g.p.pos.x) < 29.5 && std.f32.abs(g.p.pos.z) < 29.5
+        for s in g.world.solids {
+            if s.lo.y < g.p.pos.y + 1.2 && s.hi.y > g.p.pos.y + STEP_UP {
+                let inside = g.p.pos.x > s.lo.x + 0.05 && g.p.pos.x < s.hi.x - 0.05 && g.p.pos.z > s.lo.z + 0.05 && g.p.pos.z < s.hi.z - 0.05
+                assert !inside
+            }
+        }
+    }
+}
+
+test "pushing forward moves the player the way the camera looks" {
+    let g = bare()
+    g.p.pos = v3(0.0, 0.0, 8.0)
+    g.p.yaw = std.f32.HALF_PI
+    run(mut g, Input { move_y: 1.0 }, 0.5)
+    assert g.p.pos.x > 1.5
+    assert std.f32.abs(g.p.pos.z - 8.0) < 0.2
+}
+
+test "aiming alone kills a trooper, with no fire button" {
+    let g = bare()
+    g.p.pos = v3(0.0, 0.0, 10.5)
+    g.foes.push(Foe { kind: TROOPER, pos: v3(0.0, 0.0, 4.2), hp: 62.0, max_hp: 62.0, cool: 99.0 })
+    run(mut g, Input {}, 2.0)
+    assert g.kills == 1
+    assert g.score >= 100
+    assert g.p.ammo[0] < 30
+}
+
+test "walls stop bullets" {
+    let g = bare()
+    g.p.pos = v3(0.0, 0.0, -5.5)
+    g.foes.push(Foe { kind: TROOPER, pos: v3(0.0, 0.0, -13.0), hp: 62.0, max_hp: 62.0, cool: 99.0 })
+    for _k in 0..60 {
+        g.foes[0].pos = v3(0.0, 0.0, -13.0)
+        g.step(Input {})
+    }
+    assert g.foes[0].hp == 62.0
+}
+
+test "auto aim pulls onto an enemy near the crosshair and leaves others alone" {
+    let g = bare()
+    g.p.pos = v3(0.0, 0.0, 10.5)
+    g.foes.push(Foe { kind: TROOPER, pos: v3(1.2, 0.0, 4.2), hp: 9999.0, max_hp: 9999.0, cool: 99.0 })
+    g.p.yaw = 1.5
+    run(mut g, Input {}, 0.1)
+    assert std.f32.abs(g.p.yaw - 1.5) < 0.01
+    g.p.yaw = 0.0
+    run(mut g, Input {}, 0.6)
+    assert g.on_target
+}
+
+test "a wall that blocks only the shoulder camera does not stop the gun" {
+    let g = bare()
+    let cases: u32 = 0
+    let missed: u32 = 0
+    // Stand all over the dock with an enemy exactly under the crosshair, eight metres out.
+    for i in 0..600 {
+        g.reset(PLAY)
+        g.foes.clear()
+        let spot = v3((i % 25).to_f32() * 2.0 - 24.0, 0.0, (i / 25).to_f32() * 2.0 - 23.0)
+        g.p.pos = g.world.push_out(spot, PLAYER_R, 0.0)
+        g.p.yaw = i.to_f32() * 0.7
+        let ray = g.aim_ray()
+        let at = ray.0.add(ray.1.scale(8.0))
+        let foe = Foe { kind: TROOPER, pos: v3(at.x, 0.0, at.z), hp: 9999.0, max_hp: 9999.0, cool: 99.0 }
+        g.foes.push(foe)
+        let c = foe.sphere(0).0
+        if g.world.sees(g.eye(), c) && !g.world.sees(ray.0, c) {
+            cases += 1
+            if g.lock() is .Some(_) { } else { missed += 1 }
+        }
+    }
+    assert cases >= 5
+    assert missed == 0
+}
+
+test "the reload button tops up a part used magazine and ignores a full one" {
+    let g = bare()
+    g.step(Input { reload: true })
+    assert g.p.reload == 0.0
+    g.p.ammo[0] = 11
+    g.step(Input { reload: true })
+    assert g.p.reload > 0.0
+    run(mut g, Input {}, 1.5)
+    assert g.p.ammo[0] == 30
+}
+
+test "focus zooms, steadies and slows, then lets go" {
+    let g = bare()
+    let wide = g.camera().fov
+    let loose = g.p.spread()
+    run(mut g, Input { focus: true, move_x: 1.0 }, 0.8)
+    assert g.camera().fov < wide - 15.0
+    assert g.p.spread() < loose * 0.4
+    let pace = v3(g.p.vel.x, 0.0, g.p.vel.z).length()
+    assert pace > 4.0 && pace < 4.5
+    run(mut g, Input {}, 0.8)
+    assert g.camera().fov > wide - 0.5
+}
+
+test "a focused shot hits about twice as hard" {
+    let left: [f32; 2] = [0.0; 2]
+    for k in 0..2 {
+        let g = bare()
+        g.p.pos = v3(0.0, 0.0, 10.5)
+        g.foes.push(Foe { kind: BRUTE, pos: v3(0.0, 0.0, 4.2), hp: 9999.0, max_hp: 9999.0, cool: 99.0 })
+        g.p.focus = k.to_f32()
+        g.shoot()
+        left[k] = 9999.0 - g.foes[0].hp
+    }
+    assert left[0] > 0.0
+    assert left[1] / left[0] > 1.9
+}
+
+test "an empty magazine reloads by itself" {
+    let g = bare()
+    g.p.ammo[0] = 0
+    run(mut g, Input {}, 0.1)
+    assert g.p.reload > 0.0
+    run(mut g, Input {}, 1.5)
+    assert g.p.ammo[0] == 30
+}
+
+test "an empty shotgun hands back the rifle" {
+    let g = bare()
+    g.drops.push(Drop { pos: g.p.pos, kind: 2 })
+    g.step(Input {})
+    assert g.p.gun == 1 && g.p.ammo[1] == 12
+    g.p.ammo[1] = 0
+    run(mut g, Input {}, 0.2)
+    assert g.p.gun == 0
+}
+
+test "a jump leaves the ground, lands, and cannot be repeated in the air" {
+    let g = bare()
+    g.step(Input { jump: true })
+    let top: f32 = 0.0
+    for _k in 0..60 {
+        g.step(Input { jump: true })
+        top = std.f32.max(top, g.p.pos.y)
+        if g.p.pos.y == 0.0 { break }
+    }
+    assert top > 1.3 && top < 1.6
+    run(mut g, Input {}, 1.5)
+    assert g.p.pos.y == 0.0 && !g.p.air
+}
+
+test "a jump carries the player onto a barrier" {
+    let g = bare()
+    g.p.pos = v3(0.0, 0.0, 4.2)
+    g.step(Input { jump: true, move_y: 1.0 })
+    for _k in 0..60 {
+        g.step(Input { move_y: if g.p.pos.z > 3.0 { 1.0 } else { 0.0 } })
+        if !g.p.air { break }
+    }
+    assert std.f32.abs(g.p.pos.y - 1.1) < 0.01
+}
+
+test "damage hurts" {
+    let g = bare()
+    g.hurt(20.0, v3(0.0, 0.0, 0.0))
+    assert g.p.hp < 100.0
+}
+
+test "barrels hurt nearby enemies" {
+    let g = bare()
+    g.foes.push(Foe { kind: TROOPER, pos: v3(10.0, 0.0, 6.0), hp: 62.0, max_hp: 62.0 })
+    g.explode(v3(10.0, 0.0, 4.5))
+    assert g.kills == 1
+}
+
+test "each kind of enemy reaches and hurts a player who stands still" {
+    for kind in 0..4u32 {
+        let g = bare()
+        g.spawn(kind)
+        let lowest: f32 = 100.0
+        for _k in 0..60 * 40 {
+            g.step(Input {})
+            lowest = std.f32.min(lowest, g.p.hp)
+        }
+        assert lowest < 100.0
+    }
+}
+
+test "waves advance once cleared" {
+    let g = playing()
+    for _k in 0..60 * 60 {
+        g.p.hp = 100.0
+        for i in 0..g.foes.len() { g.wound(i, 9999.0, false) }
+        g.step(Input {})
+    }
+    assert g.wave >= 3
+}
+
+test "a new player who does nothing survives the first twenty seconds" {
+    for seed in 1..9u32 {
+        let g = Game.new(seed * 7919)
+        g.reset(PLAY)
+        run(mut g, Input {}, 20.0)
+        assert g.mode == PLAY
+    }
+}
+
+test "death ends the run and a reset starts clean" {
+    let g = bare()
+    g.hurt(500.0, v3(0.0, 0.0, 0.0))
+    assert g.mode == DEAD
+    g.reset(PLAY)
+    assert g.p.hp == 100.0 && g.score == 0 && g.mode == PLAY
+}
+
+test "a frame fits its buffer and holds only finite numbers" (seed: u64) {
+    let g = playing()
+    g.rng = (seed & 0xffff_ffff).to_u32() | 1
+    g.wave = 6
+    let out: Vec<f32> = Vec.filled(HEAD + 1400 * STRIDE, 0.0)
+    let most: u32 = 0
+    for k in 0..600u32 {
+        g.p.hp = 100.0
+        let i = Input { move_x: g.jitter(), move_y: g.jitter(), turn: g.jitter() * 0.2, tilt: g.jitter() * 0.1, jump: k % 40 == 0, reload: k % 50 == 0, focus: k % 90 < 45 }
+        g.step(i)
+        g.skin = (k % 20).to_u64()
+        let n = g.snapshot(mut out.items.slice_mut(0, out.len()))
+        if n > most { most = n }
+    }
+    for x in out { assert std.f32.is_finite(x) }
+    assert most < 1300 && most > 25
+}

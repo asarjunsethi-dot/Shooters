@@ -1,0 +1,346 @@
+/// Poses every character and effect as a flat list of rounded boxes for the host to draw.
+namespace shooter
+
+/// A local space: origin, rotation and scale. Characters face local -Z.
+@derive(Copy)
+priv struct Frame {
+    o: math.Vec3
+    q: math.Quat
+    s: f32 = 1.0
+}
+
+@derive(Copy)
+priv struct Look {
+    kit: u32 = TROOPER_KIT
+    cloth: math.Vec3
+    plate: math.Vec3
+    limb: math.Vec3
+    face: math.Vec3
+    accent: math.Vec3
+    glow: math.Vec3
+    lit: f32
+    girth: f32 = 1.0
+    head: f32 = 1.0
+    hip: f32 = 0.9
+}
+
+@derive(Copy)
+priv struct Pose {
+    phase: f32
+    stride: f32
+    way: math.Vec3
+    ready: f32
+    pitch: f32
+    kick: f32 = 0.0
+    /// 0 on the ground, 1 with the knees drawn up in a jump.
+    tuck: f32 = 0.0
+    gun: u64 = 0
+    reload: f32 = 0.0
+}
+
+priv fn Look.tint(l: Look, i: u32) -> math.Vec3 {
+    match i {
+        0 => l.cloth,
+        1 => l.plate,
+        2 => l.limb,
+        3 => l.face,
+        4 => l.glow,
+        5 => STEEL,
+        6 => v3(0.96, 0.95, 0.92),
+        _ => l.accent,
+    }
+}
+
+priv fn Frame.at(f: Frame, p: math.Vec3) -> math.Vec3 { f.o.add(f.q.mul_vec3(p.scale(f.s))) }
+
+priv const WHITE: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+priv const PINK: math.Vec3 = math.Vec3 { x: 1.0, y: 0.18, z: 0.46 }
+priv const STEEL: math.Vec3 = math.Vec3 { x: 0.16, y: 0.17, z: 0.2 }
+
+priv fn flashed(c: math.Vec3, k: f32) -> math.Vec3 { c.lerp(WHITE, std.f32.clamp(k, 0.0, 1.0)) }
+
+/// A rounded box in a frame, turned by `q` around its own centre.
+priv fn Game.box(mut g: Game, f: Frame, p: math.Vec3, half: math.Vec3, q: math.Quat, color: math.Vec3, round: f32, mat: f32, glow: f32) {
+    g.insts.push(Inst { pos: f.at(p), half: half.scale(f.s), q: f.q.mul(q), color, round: round * f.s, mat, glow })
+}
+
+/// A capsule between two points of a frame.
+priv fn Game.bone(mut g: Game, f: Frame, a: math.Vec3, b: math.Vec3, r: f32, color: math.Vec3) {
+    let way = b.sub(a)
+    let len = way.length()
+    let q = math.Quat.from_rotation_arc(math.Vec3.Y, way.scale(1.0 / std.f32.max(len, 0.0001)))
+    g.box(f, a.lerp(b, 0.5), v3(r, len * 0.5 + r, r), q, color, r, MAT_PLAIN, 0.0)
+}
+
+/// The middle joint of a two part limb, bent toward `bend`.
+priv fn joint(a: math.Vec3, b: math.Vec3, part: f32, bend: math.Vec3) -> math.Vec3 {
+    let half = a.distance(b) * 0.5
+    a.lerp(b, 0.5).add(bend.scale(std.f32.sqrt(std.f32.max(0.0, part * part - half * half))))
+}
+
+/// Draws every piece of a kit that hangs on `spot`, or on its mirrored pair `spot + 1`.
+priv fn Game.wear(mut g: Game, f: Frame, l: Look, spot: u32, wide: f32) {
+    for r in PARTS {
+        if r.0 == l.kit && (r.1 == spot || r.1 == spot + 1) { g.piece(f, l, r, 1.0, wide) }
+        if r.0 == l.kit && r.1 == spot + 1 { g.piece(f, l, r, -1.0, wide) }
+    }
+}
+
+priv fn Game.wear_one(mut g: Game, f: Frame, l: Look, spot: u32, side: f32) {
+    for r in PARTS {
+        if r.0 == l.kit && r.1 == spot { g.piece(f, l, r, side, l.girth) }
+    }
+}
+
+priv fn Game.piece(mut g: Game, f: Frame, l: Look, r: (u32, u32, f32, f32, f32, f32, f32, f32, f32, f32, u32, f32), side: f32, wide: f32) {
+    let q = math.Quat.from_rotation_z(r.9 * side).mul(math.Quat.from_rotation_x(r.8))
+    let lit = r.10 == 4
+    g.box(f, v3(r.2 * side * wide, r.3, r.4 * (0.5 + wide * 0.5)), v3(r.5 * wide, r.6, r.7), q, l.tint(r.10), r.11, if lit { MAT_GLOW } else { MAT_PLAIN }, if lit { l.lit } else { 0.0 })
+}
+
+priv fn Game.legs(mut g: Game, f: Frame, p: Pose, l: Look, hip: f32) {
+    for i in 0..2 {
+        let sx: f32 = if i == 0 { -1.0 } else { 1.0 }
+        let ph = p.phase + if i == 0 { 0.0 } else { std.f32.PI }
+        let top = v3(sx * 0.1 * l.girth, hip, 0.0)
+        let plant = v3(sx * 0.14 * l.girth, 0.07 + std.f32.max(0.0, std.f32.cos(ph)) * 0.2 * p.stride, sx * 0.09 * (1.0 - p.stride))
+        let foot = plant.add(p.way.scale(std.f32.sin(ph) * 0.4 * p.stride * hip / 0.9)).lerp(v3(sx * 0.12 * l.girth, hip * 0.42, -0.12 + sx * 0.14), p.tuck)
+        let knee = joint(top, foot, hip * 0.5, v3(sx * 0.15, 0.0, -1.0).normalize_or_zero())
+        g.bone(f, top, knee, 0.085 * l.girth, l.limb)
+        g.bone(f, knee, foot, 0.07 * l.girth, l.limb)
+        g.box(f, foot.add(v3(0.0, -0.01, -0.05)), v3(0.068 * l.girth, 0.055, 0.14), math.Quat.IDENTITY, if l.kit == TROOPER_KIT || l.kit == 0 { l.plate } else { STEEL }, 0.04, MAT_PLAIN, 0.0)
+        g.wear_one(Frame { o: f.at(knee), q: f.q, s: f.s }, l, 7, sx)
+    }
+}
+
+priv fn Game.biped(mut g: Game, f: Frame, p: Pose, l: Look) {
+    let bob = std.f32.abs(std.f32.sin(p.phase)) * 0.05 * p.stride
+    let hip = l.hip - bob
+    let lean = p.stride * 0.1 * -p.way.z
+    g.legs(f, p, l, hip)
+    let tilt = math.Quat.from_rotation_x(-lean)
+    let up = tilt.mul_vec3(math.Vec3.Y)
+    let base = v3(0.0, hip, 0.0)
+    g.box(f, base.add(up.scale(0.04)), v3(0.165 * l.girth, 0.11, 0.115 * (0.5 + l.girth * 0.5)), tilt, l.limb, 0.07, MAT_PLAIN, 0.0)
+    g.box(f, base.add(up.scale(0.34)), v3(0.205 * l.girth, 0.25, 0.135 * (0.5 + l.girth * 0.5)), tilt, l.cloth, 0.1, MAT_PLAIN, 0.0)
+    g.wear(Frame { o: f.at(base), q: f.q.mul(tilt), s: f.s }, l, 4, l.girth)
+    g.wear(Frame { o: f.at(base.add(up.scale(0.34))), q: f.q.mul(tilt), s: f.s }, l, 2, l.girth)
+    let neck = base.add(up.scale(0.58))
+    let nod = math.Quat.from_rotation_x(p.pitch * 0.6 * p.ready)
+    let hf = Frame { o: f.at(neck.add(nod.mul_vec3(v3(0.0, 0.05 + 0.13 * l.head, -0.01)))), q: f.q.mul(nod), s: f.s * l.head }
+    g.box(hf, math.Vec3.ZERO, v3(0.115, 0.135, 0.125), math.Quat.IDENTITY, l.face, 0.1, MAT_PLAIN, 0.0)
+    for i in 0..2 {
+        g.box(hf, v3(if i == 0 { -0.045 } else { 0.045 }, 0.015, -0.119), v3(0.014, 0.022, 0.012), math.Quat.IDENTITY, STEEL, 0.012, MAT_PLAIN, 0.0)
+    }
+    g.wear(hf, l, 0, 1.0)
+    // The gun swings from a low carry up to the shoulder as `ready` grows.
+    let aim = p.pitch * p.ready - (1.0 - p.ready) * 0.75
+    let yaw_in = (1.0 - p.ready) * 0.7
+    let gq = math.Quat.from_rotation_y(yaw_in).mul(math.Quat.from_rotation_x(aim - p.reload * 0.35))
+    let shoulder = base.add(up.scale(0.5))
+    let out = 0.1 * (l.girth - 1.0)
+    let grip = shoulder.add(v3(0.2 + out, -0.05 - (1.0 - p.ready) * 0.16, -out)).add(gq.mul_vec3(v3(0.0, 0.0, -0.3 + p.kick)))
+    let fore = grip.add(gq.mul_vec3(v3(-0.01, if p.reload > 0.0 { -0.14 } else { 0.0 }, if p.reload > 0.0 { -0.08 } else { -0.27 })))
+    for i in 0..2 {
+        let sx: f32 = if i == 0 { -1.0 } else { 1.0 }
+        let s = shoulder.add(v3(sx * 0.235 * l.girth, 0.0, 0.0))
+        let hand = if i == 0 { fore } else { grip }
+        let elbow = joint(s, hand, 0.3, v3(sx * 0.6, -0.8, 0.1).normalize_or_zero())
+        let sleeve = 0.5 + l.girth * 0.5
+        g.bone(f, s, elbow, 0.068 * sleeve, l.cloth)
+        g.bone(f, elbow, hand, 0.054 * sleeve, if l.kit == TROOPER_KIT || l.kit == 0 { l.limb } else { l.cloth })
+        g.wear_one(Frame { o: f.at(s), q: f.q.mul(tilt), s: f.s }, l, 6, sx)
+        g.box(f, hand, v3(0.05, 0.05, 0.055), gq, if l.kit == TROOPER_KIT || l.kit == 0 { l.limb } else { l.face }, 0.045, MAT_PLAIN, 0.0)
+    }
+    let gf = Frame { o: f.at(grip), q: f.q.mul(gq), s: f.s }
+    if p.gun == 1 {
+        g.box(gf, v3(0.0, 0.05, -0.05), v3(0.035, 0.05, 0.17), math.Quat.IDENTITY, STEEL, 0.015, MAT_METAL, 0.0)
+        g.box(gf, v3(0.0, 0.075, -0.42), v3(0.026, 0.026, 0.27), math.Quat.IDENTITY, STEEL, 0.02, MAT_METAL, 0.0)
+        g.box(gf, v3(0.0, 0.02, -0.34), v3(0.036, 0.032, 0.12), math.Quat.IDENTITY, l.accent, 0.02, MAT_PLAIN, 0.0)
+        g.box(gf, v3(0.0, 0.02, 0.2), v3(0.026, 0.055, 0.12), math.Quat.IDENTITY, l.accent, 0.02, MAT_PLAIN, 0.0)
+    } else {
+        g.box(gf, v3(0.0, 0.05, -0.1), v3(0.034, 0.055, 0.23), math.Quat.IDENTITY, STEEL, 0.015, MAT_METAL, 0.0)
+        g.box(gf, v3(0.0, 0.065, -0.46), v3(0.018, 0.018, 0.17), math.Quat.IDENTITY, STEEL, 0.015, MAT_METAL, 0.0)
+        g.box(gf, v3(0.0, -0.08, -0.13), v3(0.022, 0.09, 0.04), math.Quat.from_rotation_x(0.2), l.plate, 0.01, MAT_PLAIN, 0.0)
+        g.box(gf, v3(0.0, 0.03, 0.2), v3(0.024, 0.055, 0.1), math.Quat.IDENTITY, STEEL, 0.02, MAT_PLAIN, 0.0)
+        g.box(gf, v3(0.0, 0.13, -0.06), v3(0.02, 0.025, 0.06), math.Quat.IDENTITY, l.glow, 0.01, MAT_GLOW, 0.5)
+    }
+}
+
+/// Velocity in the body's own axes, as a direction and a 0..1 stride.
+priv fn local_way(vel: math.Vec3, yaw: f32) -> math.Vec3 {
+    math.Quat.from_rotation_y(yaw).mul_vec3(vel).normalize_or_zero()
+}
+
+priv fn Game.draw_player(mut g: Game) {
+    let p = g.p
+    let k = SKINS[g.skin]
+    let turn = math.Quat.from_rotation_y(-p.body)
+    let f = Frame { o: p.pos, q: turn, s: k.tall }
+    if p.fall > 0.0 {
+        let d = p.fall * p.fall
+        f = Frame { o: p.pos.add(v3(0.0, d * 0.14, 0.0)), q: turn.mul(math.Quat.from_rotation_x(d * 1.5)), s: k.tall }
+    }
+    let flat = v3(p.vel.x, 0.0, p.vel.z)
+    let tuck = if p.air { std.f32.clamp(p.pos.y * 1.6, 0.0, 1.0) } else { 0.0 }
+    g.biped(f, Pose {
+        phase: p.phase, stride: std.f32.min(1.0, flat.length() / 5.0) * (1.0 - tuck), way: local_way(flat, p.body),
+        ready: p.ready, pitch: p.pitch, kick: std.f32.min(0.1, p.kick * 1.5), tuck, gun: p.gun,
+        reload: if p.reload > 0.0 { std.f32.sin(p.reload / GUNS[p.gun].reload * std.f32.PI) } else { 0.0 },
+    }, Look {
+        kit: g.skin.to_u32(), cloth: k.cloth, plate: k.plate, limb: k.limb, face: k.face, accent: k.accent,
+        glow: if p.over > 0.0 { SPARK } else { k.glow }, lit: if p.over > 0.0 { 1.6 } else { 0.7 }, girth: k.girth, head: k.head, hip: k.hip,
+    })
+    if p.flash > 0.0 { g.flash_at(g.tip(), 0.13 + 0.07 * p.gun.to_f32(), SPARK) }
+}
+
+priv fn Game.flash_at(mut g: Game, at: math.Vec3, size: f32, color: math.Vec3) {
+    let r = size * (0.8 + g.rand() * 0.5)
+    g.insts.push(Inst { pos: at, half: v3(r, r, r), color, round: r, mat: MAT_GLOW, glow: 1.6 })
+}
+
+priv fn Game.draw_foe(mut g: Game, e: Foe) {
+    let hot = e.hurt / 0.12
+    let warn = if e.wind > 0.0 || e.burst > 0 { 1.8 } else { 0.8 }
+    let turn = math.Quat.from_rotation_y(-e.yaw)
+    let grow = 0.35 + 0.65 * e.rise
+    let look = Look {
+        cloth: flashed(v3(0.2, 0.21, 0.27), hot), plate: flashed(v3(0.4, 0.4, 0.47), hot),
+        limb: flashed(v3(0.1, 0.1, 0.13), hot), face: flashed(v3(0.4, 0.4, 0.47), hot), accent: PINK, glow: PINK, lit: warn,
+    }
+    match e.kind {
+        1 => g.draw_runner(e, Frame { o: e.pos, q: turn, s: grow }, look),
+        2 => g.draw_brute(e, Frame { o: e.pos, q: turn, s: grow * 1.42 }, look),
+        3 => g.draw_drone(e, Frame { o: e.pos, q: turn, s: grow }, look),
+        _ => {
+            let to = g.p.pos.sub(e.pos)
+            let pitch = -std.f32.atan2(e.pos.y - g.p.pos.y, std.f32.max(1.0, to.length()))
+            g.biped(Frame { o: e.pos, q: turn, s: grow }, Pose {
+                phase: e.phase, stride: std.f32.min(1.0, e.vel.length() / 3.0), way: local_way(e.vel, e.yaw),
+                ready: if e.sees { 1.0 } else { 0.35 }, pitch,
+            }, look)
+        },
+    }
+    if e.hp < e.max_hp && e.hp > 0.0 {
+        let y: f32 = match e.kind { 1 => 1.3, 2 => 3.1, 3 => 0.75, _ => 2.1 }
+        let k = e.hp / e.max_hp
+        let face = Frame { o: e.pos.add(v3(0.0, y, 0.0)), q: math.Quat.from_rotation_y(-g.p.yaw) }
+        g.box(face, math.Vec3.ZERO, v3(0.4, 0.035, 0.01), math.Quat.IDENTITY, v3(0.08, 0.08, 0.1), 0.0, MAT_GLOW, 0.0)
+        g.box(face, v3(-0.4 * (1.0 - k), 0.0, 0.02), v3(0.4 * k, 0.035, 0.01), math.Quat.IDENTITY, PINK, 0.0, MAT_GLOW, 0.3)
+    }
+}
+
+priv fn Game.draw_runner(mut g: Game, e: Foe, f: Frame, l: Look) {
+    let stride = std.f32.min(1.0, e.vel.length() / 4.0)
+    let crouch = if e.wind > 0.0 { 0.12 } else { 0.0 }
+    let bob = std.f32.sin(e.phase * 2.0) * 0.05 * stride - crouch
+    let nose = math.Quat.from_rotation_x(std.f32.sin(e.phase * 2.0 + 0.6) * 0.1 * stride)
+    g.box(f, v3(0.0, 0.66 + bob, 0.08), v3(0.19, 0.16, 0.42), nose, l.cloth, 0.13, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 0.78 + bob, 0.0), v3(0.13, 0.08, 0.34), nose, l.plate, 0.05, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 0.78 + bob, -0.5), v3(0.14, 0.12, 0.2), nose, l.plate, 0.08, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 0.8 + bob, -0.68), v3(0.1, 0.03, 0.04), nose, l.glow, 0.03, MAT_GLOW, l.lit)
+    g.box(f, v3(0.0, 0.64 + bob, -0.58), v3(0.09, 0.035, 0.16), math.Quat.from_rotation_x(-0.25 - crouch * 2.0), l.limb, 0.03, MAT_PLAIN, 0.0)
+    for i in 0..3 {
+        g.box(f, v3(0.0, 0.92 + bob, -0.12 + i.to_f32() * 0.2), v3(0.02, 0.09, 0.05), math.Quat.from_rotation_x(0.5), l.glow, 0.015, MAT_GLOW, l.lit * 0.5)
+    }
+    for i in 0..4 {
+        let sx: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let sz: f32 = if i < 2 { -1.0 } else { 1.0 }
+        let ph = e.phase * 2.0 + (if i == 0 || i == 3 { 0.0 } else { 2.6 })
+        let top = v3(sx * 0.17, 0.62 + bob, sz * 0.32 + 0.05)
+        let foot = v3(sx * 0.24, 0.05 + std.f32.max(0.0, std.f32.cos(ph)) * 0.18 * stride, sz * 0.36 - std.f32.sin(ph) * 0.34 * stride)
+        let knee = joint(top, foot, 0.36, v3(sx * 0.35, 0.1, sz).normalize_or_zero())
+        g.bone(f, top, knee, 0.062, l.cloth)
+        g.bone(f, knee, foot, 0.042, l.limb)
+    }
+}
+
+priv fn Game.draw_brute(mut g: Game, e: Foe, f: Frame, l: Look) {
+    let stride = std.f32.min(1.0, e.vel.length() / 1.8)
+    let wide = Look { girth: 1.75, ..l }
+    let sway = std.f32.sin(e.phase) * 0.04 * stride
+    let hip = 0.86
+    g.legs(f, Pose { phase: e.phase, stride: stride * 0.8, way: local_way(e.vel, e.yaw), ready: 1.0, pitch: 0.0 }, wide, hip)
+    let id = math.Quat.from_rotation_z(sway)
+    g.box(f, v3(0.0, 0.92, 0.0), v3(0.28, 0.13, 0.2), id, l.limb, 0.08, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 1.3, 0.03), v3(0.44, 0.34, 0.3), id, l.cloth, 0.14, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 1.34, -0.24), v3(0.3, 0.2, 0.08), id, l.plate, 0.05, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 1.3, -0.32), v3(0.07, 0.07, 0.03), id, l.glow, 0.03, MAT_GLOW, l.lit)
+    g.box(f, v3(0.0, 1.74, -0.14), v3(0.15, 0.13, 0.16), id, l.plate, 0.07, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 1.76, -0.29), v3(0.11, 0.03, 0.03), id, l.glow, 0.02, MAT_GLOW, l.lit)
+    for i in 0..2 {
+        let sx: f32 = if i == 0 { -1.0 } else { 1.0 }
+        g.box(f, v3(sx * 0.52, 1.52, 0.0), v3(0.18, 0.17, 0.24), id, l.plate, 0.09, MAT_PLAIN, 0.0)
+        g.bone(f, v3(sx * 0.54, 1.42, 0.0), v3(sx * 0.6, 1.08, -0.02), 0.11, l.limb)
+        g.box(f, v3(sx * 0.55, 1.12, -0.34), v3(0.11, 0.12, 0.34), math.Quat.IDENTITY, l.cloth, 0.05, MAT_METAL, 0.0)
+        g.box(f, v3(sx * 0.55, 1.12, -0.7), v3(0.06, 0.06, 0.05), math.Quat.IDENTITY, l.glow, 0.05, MAT_GLOW, l.lit * 0.8)
+        g.box(f, v3(sx * 0.25, 1.62, 0.32), v3(0.07, 0.2, 0.07), id, l.limb, 0.06, MAT_METAL, 0.0)
+    }
+}
+
+priv fn Game.draw_drone(mut g: Game, e: Foe, f: Frame, l: Look) {
+    let id = math.Quat.from_rotation_x(-std.f32.min(0.3, e.vel.length() * 0.06))
+    g.box(f, math.Vec3.ZERO, v3(0.26, 0.17, 0.3), id, l.cloth, 0.15, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, 0.1, 0.02), v3(0.18, 0.1, 0.22), id, l.plate, 0.07, MAT_PLAIN, 0.0)
+    g.box(f, v3(0.0, -0.03, -0.29), v3(0.09, 0.09, 0.06), id, l.glow, 0.06, MAT_GLOW, l.lit)
+    g.box(f, v3(0.0, -0.2, -0.16), v3(0.04, 0.04, 0.22), id, l.limb, 0.03, MAT_METAL, 0.0)
+    for i in 0..4 {
+        let sx: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let sz: f32 = if i < 2 { -1.0 } else { 1.0 }
+        let hub = v3(sx * 0.46, 0.08, sz * 0.4)
+        g.bone(f, v3(sx * 0.16, 0.04, sz * 0.16), hub, 0.035, l.limb)
+        g.box(f, hub, v3(0.05, 0.07, 0.05), id, l.plate, 0.04, MAT_PLAIN, 0.0)
+        g.box(f, hub.add(v3(0.0, 0.09, 0.0)), v3(0.27, 0.008, 0.025), math.Quat.from_rotation_y(g.time * 34.0 * sx * sz + i.to_f32()), l.plate, 0.0, MAT_PLAIN, 0.0)
+    }
+}
+
+pub fn Game.draw(mut g: Game) {
+    g.insts.clear()
+    // When a wall pulls the camera into the hero, leave the hero out of the frame.
+    if g.mode == MENU || g.camera().pos.distance(g.p.pos.add(v3(0.0, 1.45, 0.0))) > 1.0 { g.draw_player() }
+    for i in 0..g.foes.len() { g.draw_foe(g.foes[i]) }
+    for b in g.barrels {
+        if b.live {
+            let heat = if b.fuse > 0.0 { 1.0 } else { 0.0 }
+            g.insts.push(Inst { pos: b.pos.add(v3(0.0, 0.5, 0.0)), half: v3(0.34, 0.5, 0.34), color: flashed(v3(0.88, 0.2, 0.16), heat), round: 0.34, mat: MAT_BARREL })
+        }
+    }
+    for d in g.drops {
+        let spin = math.Quat.from_rotation_y(g.time * 2.4)
+        let f = Frame { o: d.pos.add(v3(0.0, 0.62 + std.f32.sin(g.time * 3.0) * 0.08, 0.0)), q: spin }
+        let c = match d.kind { 0 => v3(0.3, 1.0, 0.55), 1 => v3(1.0, 0.85, 0.3), _ => v3(0.35, 0.8, 1.0) }
+        g.box(f, math.Vec3.ZERO, v3(0.24, 0.24, 0.1), math.Quat.IDENTITY, v3(0.95, 0.95, 0.92), 0.05, MAT_PLAIN, 0.0)
+        if d.kind == 0 {
+            g.box(f, math.Vec3.ZERO, v3(0.16, 0.05, 0.12), math.Quat.IDENTITY, c, 0.01, MAT_GLOW, 0.6)
+            g.box(f, math.Vec3.ZERO, v3(0.05, 0.16, 0.12), math.Quat.IDENTITY, c, 0.01, MAT_GLOW, 0.6)
+        } else if d.kind == 2 {
+            for k in 0..3 { g.box(f, v3(k.to_f32() * 0.12 - 0.12, 0.0, 0.0), v3(0.04, 0.14, 0.12), math.Quat.IDENTITY, c, 0.02, MAT_GLOW, 0.7) }
+        } else {
+            g.box(f, math.Vec3.ZERO, v3(0.07, 0.16, 0.12), math.Quat.from_rotation_z(0.4), c, 0.01, MAT_GLOW, 0.9)
+        }
+        g.insts.push(Inst { pos: d.pos.add(v3(0.0, 0.02, 0.0)), half: v3(0.5, 0.01, 0.5), color: c, round: 0.5, mat: MAT_GLOW, glow: 0.2 })
+    }
+    for b in g.bolts {
+        let q = math.Quat.from_rotation_arc(math.Vec3.Y, b.vel.normalize_or_zero())
+        g.insts.push(Inst { pos: b.pos, half: v3(0.075, 0.32, 0.075), q, color: PINK, round: 0.075, mat: MAT_GLOW, glow: 1.6 })
+    }
+    for b in g.beams {
+        let way = b.b.sub(b.a)
+        let len = way.length()
+        if len > 0.5 {
+            let q = math.Quat.from_rotation_arc(math.Vec3.Y, way.scale(1.0 / len))
+            // A short streak travels along the path during the beam's life.
+            let head = std.f32.clamp(1.0 - b.life / 0.07 + 0.35, 0.0, 1.0)
+            let reach = std.f32.min(len * 0.5, 2.5)
+            let mid = b.a.lerp(b.b, head).sub(way.scale(reach / len * head))
+            g.insts.push(Inst { pos: mid, half: v3(0.014, reach, 0.014), q, color: v3(1.0, 0.86, 0.5), mat: MAT_GLOW, glow: 1.4 })
+        }
+    }
+    for q in g.parts {
+        let k = q.life / q.max
+        let r = q.size * if q.grow > 0.0 { std.f32.min(1.0, k * 2.0) } else { k * 0.7 + 0.3 }
+        let turn = math.Quat.from_euler(.Xyz, q.spin * q.life, q.spin * q.life * 1.3, 0.0)
+        let mat = if q.glow > 0.0 { MAT_GLOW } else if q.grow > 0.0 { MAT_SMOKE } else { MAT_PLAIN }
+        g.insts.push(Inst { pos: q.pos, half: v3(r, r, r), q: turn, color: q.color, round: if q.grow > 0.0 { r } else { r * 0.15 }, mat, glow: q.glow })
+    }
+}

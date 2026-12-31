@@ -1,0 +1,134 @@
+/// The WebAssembly surface: create a game, step it, and copy out one flat snapshot per frame.
+///
+/// Snapshot (f32): 0..64 header, 64..160 events (24 x 4), 160..232 enemies (24 x 3),
+/// 232..244 lights (3 x 4), then instances from 256 (16 floats each).
+namespace shooter
+
+pub const HEAD: u64 = 256
+pub const STRIDE: u64 = 16
+
+pub fn write_inst(i: Inst, mut out: [f32], at: u64) {
+    let v: [f32; 16] = [
+        i.pos.x, i.pos.y, i.pos.z, i.mat, i.half.x, i.half.y, i.half.z, i.round,
+        i.q.x, i.q.y, i.q.z, i.q.w, i.color.x, i.color.y, i.color.z, i.glow,
+    ]
+    for k in 0..16 { out[at + k] = v[k] }
+}
+
+fn flag(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+
+pub fn read_input(v: [f32]) -> Input {
+    Input { dt: v[0], move_x: v[1], move_y: v[2], turn: v[3], tilt: v[4], jump: v[5] > 0.5, reload: v[6] > 0.5, focus: v[7] > 0.5 }
+}
+
+/// Writes the frame and returns how many instances it holds.
+pub fn Game.snapshot(mut g: Game, mut out: [f32]) -> u32 {
+    g.draw()
+    let cam = g.camera()
+    let p = g.p
+    let gun = GUNS[p.gun]
+    let spread = p.spread() + p.kick * 0.5 + v3(p.vel.x, 0.0, p.vel.z).length() * 0.0012
+    let head: [f32; 32] = [
+        g.mode.to_f32(), cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch, cam.fov, p.hp,
+        p.ammo[p.gun].to_f32(), gun.mag.to_f32(), p.gun.to_f32(), if p.reload > 0.0 { 1.0 - p.reload / gun.reload } else { -1.0 },
+        g.score.to_f32(), g.combo.to_f32(), g.wave.to_f32(), (g.waiting.to_u64() + g.foes.len()).to_f32(),
+        spread, flag(g.on_target), p.hurt, p.over, g.events.len().to_f32(), g.kills.to_f32(), p.pos.x, p.pos.z,
+        g.rest, flag(p.air), g.best_combo.to_f32(), g.shots.to_f32(), g.hits.to_f32(), g.foes.len().to_f32(), g.time, g.combo_t,
+    ]
+    for i in 0..32 { out[i] = head[i] }
+    for i in 0..g.events.len() {
+        let e = g.events[i]
+        out[64 + i * 4] = e.kind.to_f32()
+        out[65 + i * 4] = e.value
+        out[66 + i * 4] = e.pan
+        out[67 + i * 4] = e.far
+    }
+    for i in 0..g.foes.len() {
+        if i < 24 {
+            out[160 + i * 3] = g.foes[i].pos.x
+            out[161 + i * 3] = g.foes[i].pos.z
+            out[162 + i * 3] = g.foes[i].kind.to_f32()
+        }
+    }
+    for i in 0..3 {
+        let f = g.flares[i]
+        out[232 + i * 4] = f.pos.x
+        out[233 + i * 4] = f.pos.y
+        out[234 + i * 4] = f.pos.z
+        out[235 + i * 4] = f.power
+    }
+    let n: u64 = 0
+    for i in g.insts {
+        if HEAD + (n + 1) * STRIDE <= out.len() {
+            write_inst(i, mut out, HEAD + n * STRIDE)
+            n += 1
+        }
+    }
+    n.to_u32()
+}
+
+@export("g_new")
+pub fn g_new(seed: u32) -> u64 {
+    match std.hot.try_box_new<Game>(Game.new(seed)) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+/// Starts a run (`mode` 1) or returns to the title scene (`mode` 0).
+@export("g_reset")
+pub fn g_reset(h: u64, mode: u32) -> u32 {
+    std.hot.try_with_box_mut<Game, u32>(h) { mut g =>
+        g.reset(mode)
+        1
+    } ?? 0
+}
+
+/// Chooses one of the `SKINS`.
+@export("g_skin")
+pub fn g_skin(h: u64, skin: u32) -> u32 {
+    std.hot.try_with_box_mut<Game, u32>(h) { mut g =>
+        g.skin = skin.to_u64() % 20
+        1
+    } ?? 0
+}
+
+/// Copies the fixed scenery and returns its instance count.
+@export("g_scene")
+pub fn g_scene(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let n: u64 = 0
+    for i in g.world.decor {
+        if (n + 1) * STRIDE <= out.len() {
+            write_inst(i, mut out, n * STRIDE)
+            n += 1
+        }
+    }
+    let _ = std.hot.try_box_put<Game>(h, move g)
+    n.to_u32()
+}
+
+/// Advances one frame. Returns the instance count, or 0 when the handle is no longer usable.
+@export("g_step")
+pub fn g_step(h: u64, input: [f32], mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    g.step(read_input(input))
+    let n = g.snapshot(mut out)
+    let _ = std.hot.try_box_put<Game>(h, move g)
+    n
+}
+
+/// Keeps every export reachable from the build entry.
+@export("g_root")
+pub fn root(probe: u32) -> u32 {
+    if probe == 77 {
+        let h = g_new(1)
+        let i: [f32; 8] = [0.0; 8]
+        let o: [f32; 256] = [0.0; 256]
+        let _ = g_reset(h, 0)
+        let _ = g_skin(h, 0)
+        let _ = g_scene(h, mut o)
+        let _ = g_step(h, i, mut o)
+    }
+    1
+}
