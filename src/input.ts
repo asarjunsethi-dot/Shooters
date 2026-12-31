@@ -1,0 +1,24 @@
+/** Touch, mouse and keyboard, turned into one simple intent. */
+import { clamp } from './util';
+const $ = (id: string) => document.getElementById(id)!;
+export class Input {
+  x = 0; y = 0; turn = 0; tilt = 0; zoom = 0; jump = false; readonly keys = new Set<string>(); moved = false; active = true;
+  private stick?: { id: number; x: number; y: number }; private readonly looks = new Map<number, [number, number]>(); private pinch = 0; onKey: (code: string) => void = () => {}; onTouch: () => void = () => {};
+  constructor(cv: HTMLElement) {
+    const touch = (on: boolean) => document.body.classList.toggle('touch', on), pad = $('stick'), nub = $('nub'); touch(matchMedia('(pointer:coarse)').matches);
+    cv.addEventListener('pointerdown', e => { if (!this.active) return; e.preventDefault(); this.onTouch(); if (e.pointerType === 'mouse') { touch(false); try { const r = cv.requestPointerLock?.() as unknown as Promise<void> | undefined; r?.catch?.(() => {}); } catch { /* not allowed here: dragging still works */ } this.looks.set(e.pointerId, [e.clientX, e.clientY]); return; }
+      touch(true); try { cv.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ } if (e.clientX < innerWidth * 0.45 && !this.stick) { this.stick = { id: e.pointerId, x: e.clientX, y: e.clientY }; pad.classList.add('live'); pad.style.left = e.clientX + 'px'; pad.style.top = e.clientY + 'px'; } else { this.looks.set(e.pointerId, [e.clientX, e.clientY]); this.pinch = 0; } });
+    const R = 54; addEventListener('pointermove', e => {
+      if (!this.active) return; if (e.pointerType === 'mouse' && document.pointerLockElement === cv) { this.look(e.movementX, e.movementY, 0.0023); return; }
+      const s = this.stick; if (s && s.id === e.pointerId) { let x = e.clientX - s.x, y = e.clientY - s.y; const l = Math.hypot(x, y); if (l > R * 1.5) { s.x += x * (1 - R * 1.5 / l); s.y += y * (1 - R * 1.5 / l); pad.style.left = s.x + 'px'; pad.style.top = s.y + 'px'; } const m = clamp((l - 6) / (R - 6)); if (l > 0) { x /= l; y /= l; } this.x = x * m; this.y = -y * m; nub.style.transform = `translate(${x * m * R}px,${y * m * R}px)`; pad.classList.toggle('fast', l > R * 1.3); this.moved ||= m > 0.4; return; }
+      const p = this.looks.get(e.pointerId); if (!p) return; const dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY; if (this.looks.size === 2) { const [a, b] = [...this.looks.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (this.pinch) this.zoom += (this.pinch - d) * 0.012; this.pinch = d; } else this.look(dx, dy, e.pointerType === 'mouse' ? 0.005 : 0.0062);
+    });
+    const up = (e: PointerEvent) => { if (this.stick?.id === e.pointerId) { this.stick = undefined; this.x = this.y = 0; pad.classList.remove('live', 'fast'); pad.style.left = pad.style.top = nub.style.transform = ''; } this.looks.delete(e.pointerId); this.pinch = 0; }; addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    const j = $('jump'); j.addEventListener('pointerdown', e => { e.preventDefault(); if (!this.active) return; this.onTouch(); this.jump = true; j.classList.add('on'); try { j.setPointerCapture(e.pointerId); } catch { /* gone */ } this.looks.set(e.pointerId, [e.clientX, e.clientY]); }); for (const t of ['pointerup', 'pointercancel']) j.addEventListener(t, () => j.classList.remove('on'));
+    addEventListener('keydown', e => { if (e.repeat || e.ctrlKey || e.metaKey) return; if (this.active) { if (e.code === 'Space') { this.jump = true; if (document.activeElement === document.body || document.activeElement === cv) e.preventDefault(); } if (e.code.startsWith('Arrow')) e.preventDefault(); this.keys.add(e.code); if (/Key[WASD]|Arrow/.test(e.code)) this.moved = true; } this.onKey(e.code); }); addEventListener('keyup', e => this.keys.delete(e.code)); addEventListener('blur', () => this.clear()); addEventListener('contextmenu', e => e.preventDefault()); cv.addEventListener('wheel', e => { if (this.active) { e.preventDefault(); this.zoom += Math.sign(e.deltaY) * 0.7; } }, { passive: false });
+  }
+  private look(dx: number, dy: number, k: number) { this.turn -= dx * k; this.tilt += dy * k * 0.75; }
+  clear() { this.keys.clear(); this.x = this.y = this.turn = this.tilt = 0; this.jump = false; this.stick = undefined; this.looks.clear(); for (const i of ['stick', 'nub']) { const e = $(i); e.classList.remove('live', 'fast'); e.style.left = e.style.top = e.style.transform = ''; } }
+  /** Movement as right and forward, with sprint. */
+  walk(): [number, number, boolean] { const k = (...c: string[]) => +c.some(x => this.keys.has(x)); let x = this.x + k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), y = this.y + k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown'); const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } return [x, y, k('ShiftLeft', 'ShiftRight') > 0 || $('stick').classList.contains('fast')]; }
+}

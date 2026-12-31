@@ -1,0 +1,17 @@
+{
+  "name": "wildmere",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "esbuild tests/world.test.ts --bundle --platform=node --format=esm --outfile=.build/test.mjs --log-level=warning && node --test .build/test.mjs",
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/three": "^0.180.0",
+    "esbuild": "^0.28.2",
+    "three": "^0.180.0",
+    "typescript": "^5.9.3"
+  }
+}
