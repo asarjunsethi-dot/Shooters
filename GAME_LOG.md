@@ -2,6 +2,26 @@
 
 Newest first. Each entry says what changed, why, and what was checked.
 
+## 2026-12-31: Full visual upgrade
+
+**Why:** asked for a full visual improvement, with beautiful shimmering water, a polished character, and animation for the player and the world.
+
+**What changed**
+- Water: mirrors the world, sparkles toward the sun, clears near the shore, light patterns on the bed, foam that washes in.
+- Character: remodelled with a real face, separate hair locks, fingers, layered clothes, a mantle and a belt lantern that lights the way at night.
+- Character animation: blinking, looking about, stretching, sitting down when left alone, leaning into turns, a somersault from a sprinting jump, hair and cloth that react.
+- World: painted leaves on trees, brick, tile, wood and stone patterns, flower beds, ivy and bunting.
+- World animation: birds, butterflies, falling leaves, snow on the summit, jumping fish, chimney smoke, bobbing boats, dust, spray, cloud shadows, gusts in the grass.
+- Light: glow, light shafts, softer clouds, warmer mornings and evenings.
+- An opening camera move the first time you play.
+
+**Decisions**
+- On slow devices the picture softens first, then the mirror in the water switches off, then it softens further.
+
+**Checked:** six world and movement tests, 26 control checks on a simulated phone both ways and a desktop, and pictures of the places, poses, day, dusk and night.
+
+**Not checked:** speed on a real phone. This version is clearly heavier to draw than the last.
+
 ## 2026-12-31: A new start, an open world with one character
 
 **Why:** the shooter was dropped. The long term goal is an online world for many players. The first step is only a world and a character.
